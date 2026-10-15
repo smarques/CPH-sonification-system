@@ -236,6 +236,23 @@ void serviceEgg() {
   }
 }
 
+// 1 in EGG_ODDS_PER_SEC, rolled once per second of actual playing
+// (about once per 10 minutes at 600). Lower for testing, restore to 600.
+#define EGG_ODDS_PER_SEC 600
+
+// Roll the dice once a second, only while touching, the main sample is
+// running and no overlay is playing (so it can never overlap itself).
+void rollEgg(bool touching) {
+  static uint32_t lastRoll = 0;
+  if (!eggEnabled || !touching || eggState != EGG_IDLE || !player.isActive()) {
+    lastRoll = millis();  // time not playing does not count
+    return;
+  }
+  if (millis() - lastRoll < 1000) return;
+  lastRoll += 1000;
+  if (random(EGG_ODDS_PER_SEC) == 0) startEgg();
+}
+
 // SDFAT: do nothing: pins are setup by the baord driver
 // void sdCsInit(SdCsPin_t pin) {}
 
@@ -246,6 +263,7 @@ void serviceEgg() {
 
 void setup() {
   Serial.begin(115200);
+  randomSeed(esp_random());  // hardware RNG, so each boot differs
   delay(2000);
   // Info level logs every single StreamCopy::copy() call (StreamCopy.h:185)
   // -- ~170 lines/sec at this buffer size/sample rate. Warning keeps real
@@ -356,14 +374,7 @@ void loop() {
   updateFade();
   updateLed();
 
-  // TEMPORARY (removed in Task 3): start the overlay 5 s after touch begins
-  static uint32_t dbgTouchStart = 0;
-  if (touching && dbgTouchStart == 0) dbgTouchStart = millis();
-  if (!touching) dbgTouchStart = 0;
-  if (touching && eggState == EGG_IDLE && dbgTouchStart && millis() - dbgTouchStart > 5000) {
-    startEgg();
-    dbgTouchStart = millis() + 600000UL;  // do not retrigger
-  }
+  rollEgg(touching);
 #endif
 
   // Only decode when input 0 can take a whole frame; otherwise the mixer
