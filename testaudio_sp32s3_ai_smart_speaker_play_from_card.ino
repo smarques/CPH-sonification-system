@@ -156,6 +156,86 @@ void updateLed() {
   ledRing.show();
 }
 
+// ---- Easter-egg overlay: /sonif/voice.mp3 on mixer input 1 ----
+const char* EGG_FILE = "/sonif/voice.mp3";
+const float OVERLAY_GAIN = 1.0f;  // level relative to the main sample
+
+enum EggState { EGG_IDLE,
+                EGG_PLAYING };
+EggState eggState = EGG_IDLE;
+
+File32 eggFile;
+VolumeStream eggVol(mixIn1);
+EncodedAudioStream eggDec(&eggVol, new MP3DecoderHelix());
+StreamCopy eggCopy(eggDec, eggFile, 1024);
+
+// Set false at boot (checkEggFile) or on the first failed open. While false
+// the overlay is completely inert: no dice rolls, no SD access, no log spam,
+// and the main loop is unaffected.
+bool eggEnabled = true;
+
+// Call once after player.begin() has mounted the SD card.
+void checkEggFile() {
+  File32 f = source.getAudioFs().open(EGG_FILE, O_RDONLY);
+  if (!f) {
+    eggEnabled = false;
+    Serial.printf("[EGG] %s not found -> easter egg disabled\n", EGG_FILE);
+    return;
+  }
+  f.close();
+  Serial.printf("[EGG] %s found, easter egg enabled\n", EGG_FILE);
+}
+
+// Same level as the main sample: currentVolume tracks the shared fade, and
+// MIX_MAKEUP cancels the mixer's 0.5 scaling just like for the main player.
+void updateEggVolume() {
+  eggVol.setVolume(constrain(currentVolume * OVERLAY_GAIN * MIX_MAKEUP, 0.0f, 1.0f));
+}
+
+bool startEgg() {
+  if (!eggEnabled) return false;
+  eggFile = source.getAudioFs().open(EGG_FILE, O_RDONLY);
+  if (!eggFile) {
+    // File vanished or card glitch after boot: disable instead of retrying
+    Serial.printf("[EGG] cannot open %s -> easter egg disabled\n", EGG_FILE);
+    eggEnabled = false;
+    return false;
+  }
+  auto info = kit.audioInfo();  // assumed identical to the main file (spec)
+  eggVol.begin(info);
+  eggDec.begin(info);
+  eggCopy.begin(eggDec, eggFile);
+  eggState = EGG_PLAYING;
+  Serial.println("[EGG] start");
+  return true;
+}
+
+void stopEgg() {
+  eggDec.end();
+  eggVol.end();
+  eggFile.close();
+  eggState = EGG_IDLE;
+  Serial.println("[EGG] done");
+}
+
+// Called every loop pass. Decodes overlay data only while the main sample is
+// actually running (so both pause together), and only while input 1 is not
+// ahead of input 0 and has room for a full frame.
+void serviceEgg() {
+  if (eggState != EGG_PLAYING) return;
+  if (!player.isActive()) return;  // paused: freeze the overlay in place
+  updateEggVolume();
+  if (eggFile.available() == 0) {
+    // all file data consumed; let the decoder flush its last frame, then end
+    if (mixer.available(1) <= mixer.available(0)) stopEgg();
+    return;
+  }
+  if (mixer.availableForWrite(1) >= MP3_FRAME_BYTES &&
+      mixer.available(1) <= mixer.available(0)) {
+    eggCopy.copy();
+  }
+}
+
 // SDFAT: do nothing: pins are setup by the baord driver
 // void sdCsInit(SdCsPin_t pin) {}
 
@@ -207,6 +287,8 @@ void setup() {
   // select file with setPath() or setIndex()
   player.setPath(loopFile);
   // player.setIndex(0); // 2nd file
+
+  checkEggFile();
 
 #if CALIBRATE_TOUCH
   Serial.println();
@@ -273,11 +355,21 @@ void loop() {
   }
   updateFade();
   updateLed();
+
+  // TEMPORARY (removed in Task 3): start the overlay 5 s after touch begins
+  static uint32_t dbgTouchStart = 0;
+  if (touching && dbgTouchStart == 0) dbgTouchStart = millis();
+  if (!touching) dbgTouchStart = 0;
+  if (touching && eggState == EGG_IDLE && dbgTouchStart && millis() - dbgTouchStart > 5000) {
+    startEgg();
+    dbgTouchStart = millis() + 600000UL;  // do not retrigger
+  }
 #endif
 
   // Only decode when input 0 can take a whole frame; otherwise the mixer
   // drops the write ("Available Buffer too small") and the audio glitches.
   if (mixer.availableForWrite(0) >= MP3_FRAME_BYTES) player.copy();
+  serviceEgg();
   pumpMixer();
 
   // End of file: reopen it from the start. The player drops out of the active
