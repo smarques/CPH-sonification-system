@@ -34,6 +34,10 @@ public:
   // Optional helpers
   uint32_t lastTouchValue() const { return _lastTouchValue; }   // last EMA value
   void setEmaShift(uint8_t shift) { _emaShift = shift; }        // α = 1 / 2^shift
+  void setThresholds(uint32_t press, uint32_t release) {
+    _pressThreshold = press;
+    _releaseThreshold = release;
+  }
 
 private:
   // Config

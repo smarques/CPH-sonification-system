@@ -26,6 +26,7 @@
 #include "AudioTools/AudioCodecs/CodecMP3Helix.h"
 #include "CapacitiveButton.h" // vendored + patched for ESP32-S3, see CapacitiveButton.cpp
 #include <Adafruit_NeoPixel.h>
+#include "AppConfig.h"
 
 const char *startFilePath = "/";
 const char *ext = "mp3";
@@ -39,6 +40,11 @@ enum FadeState
   FADE_IN,
   FADE_OUT
 };
+
+// Tunable values; defaults come from AppConfig.h and may be overridden by
+// /sonif/config.json (see loadConfig). Named appCfg because setup() already
+// has a local `cfg` for the kit.
+Config appCfg = defaultConfig();
 
 // ---- Mixer: main loop on input 0, easter-egg overlay on input 1 ----
 // One decoded MP3 frame is 1152 stereo int16 samples = 4608 bytes, so each
@@ -92,7 +98,6 @@ void writeZeros(int idx, int bytes)
     bytes -= n;
   }
 }
-const char *loopFile = "/sonif/provasample.mp3";
 
 // ---- Touch trigger: hold to play, release to pause (resumes from the same
 // position on the next touch) ----
@@ -104,12 +109,10 @@ const char *loopFile = "/sonif/provasample.mp3";
 // Picked with hysteresis margin on both sides of the measured clusters
 // (idle ~60000, touch >100000): releaseThreshold sits ~13000 above idle,
 // pressThreshold sits comfortably below the touch reading. Re-run Step 1
-// (CALIBRATE_TOUCH=1) and adjust these if presses feel unreliable.
-#define TOUCH_PRESS_THRESHOLD 87000UL
-#define TOUCH_RELEASE_THRESHOLD 73000UL
-
+// (CALIBRATE_TOUCH=1) and adjust touchPress/touchRelease in /sonif/config.json
+// (defaults: CFG_DEF_TOUCH_* in AppConfig.h) if presses feel unreliable.
 #if !CALIBRATE_TOUCH
-CapacitiveButton touchBtn(TOUCH_PIN, TOUCH_PRESS_THRESHOLD, TOUCH_RELEASE_THRESHOLD);
+CapacitiveButton touchBtn(TOUCH_PIN, CFG_DEF_TOUCH_PRESS, CFG_DEF_TOUCH_RELEASE);
 #endif
 // True while the user has paused playback, so the end-of-file auto-loop
 // below (which also sees isActive()==false) doesn't restart the file
@@ -120,9 +123,7 @@ bool paused = false;
 // AudioPlayer has its own auto-fade (Fade.h), but it's fixed at the length
 // of one copy buffer (~6ms at 1024 bytes/44100Hz stereo) -- too short to
 // hear as a fade, which is why play/pause sounded abrupt. This ramps
-// player.setVolume() over FADE_MS instead, independent of buffer size.
-const float PLAY_VOLUME = 0.3f; // steady-state playing volume
-const uint32_t FADE_MS = 150;   // fade duration; raise for a slower fade
+// player.setVolume() over appCfg.fadeMs instead, independent of buffer size.
 
 FadeState fadeState = FADE_IDLE;
 float currentVolume = 0.0f; // tracks where the ramp actually is right now
@@ -142,11 +143,11 @@ void updateFade()
 {
   if (fadeState == FADE_IDLE)
     return;
-  float t = (millis() - fadeStartMs) / (float)FADE_MS;
+  float t = (millis() - fadeStartMs) / (float)appCfg.fadeMs;
   bool done = (t >= 1.0f);
   if (done)
     t = 1.0f;
-  float target = (fadeState == FADE_IN) ? PLAY_VOLUME : 0.0f;
+  float target = (fadeState == FADE_IN) ? appCfg.playVolume : 0.0f;
   currentVolume = fadeFromVolume + (target - fadeFromVolume) * t;
   player.setVolume(currentVolume);
   if (done)
@@ -175,7 +176,7 @@ void updateLed()
     return; // ~50Hz refresh is plenty for a fade
   lastUpdate = millis();
 
-  uint8_t level = (uint8_t)(255.0f * (currentVolume / PLAY_VOLUME));
+  uint8_t level = (uint8_t)(255.0f * (currentVolume / appCfg.playVolume));
   uint32_t white = ledRing.Color(level, level, level);
   for (int i = 0; i < LED_COUNT; i++)
     ledRing.setPixelColor(i, white);
@@ -183,17 +184,9 @@ void updateLed()
 }
 
 // ---- Easter-egg overlay: /sonif/voice.mp3 on mixer input 1 ----
-const char *EGG_FILE = "/sonif/voice.mp3";
-// Multiplies the shared fade volume for the overlay (main sample = 1.0). The
-// volume curve has a knee at 0.5 (PLAY_VOLUME * gain), so the step is steep:
-// 1.5 ~ +3.5 dB, 1.67 ~ +4.4 dB, 1.8 ~ +9 dB, 2.0 ~ +13 dB over 1.0.
-const float OVERLAY_GAIN = 1.5f;
-
-// What happens to a playing overlay when the pad is released:
-//   0 = it stops for good; only the main sample resumes on the next touch and
-//       the overlay returns only through the random roll (from its start).
-//   1 = it pauses with the main sample and resumes from the same position.
-#define EGG_RESUMES_AFTER_PAUSE 0
+// appCfg.overlayGain multiplies the shared fade volume for the overlay (main
+// sample = 1.0). The volume curve has a knee at 0.5 (playVolume * gain), so the
+// step is steep: 1.5 ~ +3.5 dB, 1.67 ~ +4.4 dB, 1.8 ~ +9 dB, 2.0 ~ +13 dB over 1.0.
 
 enum EggState
 {
@@ -215,21 +208,21 @@ bool eggEnabled = true;
 // Call once after player.begin() has mounted the SD card.
 void checkEggFile()
 {
-  File32 f = source.getAudioFs().open(EGG_FILE, O_RDONLY);
+  File32 f = source.getAudioFs().open(appCfg.eggFile, O_RDONLY);
   if (!f)
   {
     eggEnabled = false;
-    Serial.printf("[EGG] %s not found -> easter egg disabled\n", EGG_FILE);
+    Serial.printf("[EGG] %s not found -> easter egg disabled\n", appCfg.eggFile);
     return;
   }
   f.close();
-  Serial.printf("[EGG] %s found, easter egg enabled\n", EGG_FILE);
+  Serial.printf("[EGG] %s found, easter egg enabled\n", appCfg.eggFile);
 }
 
 // Same fade as the main sample: currentVolume tracks the shared fade.
 void updateEggVolume()
 {
-  eggVol.setVolume(constrain(currentVolume * OVERLAY_GAIN, 0.0f, 1.0f));
+  eggVol.setVolume(constrain(currentVolume * appCfg.overlayGain, 0.0f, 1.0f));
 }
 
 // Mixer weight of input 1: 0 while idle, ramped to 1 while the overlay plays
@@ -259,11 +252,11 @@ bool startEgg()
 {
   if (!eggEnabled)
     return false;
-  eggFile = source.getAudioFs().open(EGG_FILE, O_RDONLY);
+  eggFile = source.getAudioFs().open(appCfg.eggFile, O_RDONLY);
   if (!eggFile)
   {
     // File vanished or card glitch after boot: disable instead of retrying
-    Serial.printf("[EGG] cannot open %s -> easter egg disabled\n", EGG_FILE);
+    Serial.printf("[EGG] cannot open %s -> easter egg disabled\n", appCfg.eggFile);
     eggEnabled = false;
     return false;
   }
@@ -344,9 +337,8 @@ void pumpMixer()
   mixer.flushMixer();
 }
 
-// 1 in EGG_ODDS_PER_SEC, rolled once per second of actual playing
-// (about once per 10 minutes at 600). Lower for testing, restore to 600.
-#define EGG_ODDS_PER_SEC 600 // 600
+// 1 in appCfg.eggOddsPerSec, rolled once per second of actual playing
+// (about once per 10 minutes at the default 600).
 
 // Roll the dice once a second, only while touching, the main sample is
 // running and no overlay is playing (so it can never overlap itself).
@@ -361,8 +353,42 @@ void rollEgg(bool touching)
   if (millis() - lastRoll < 1000)
     return;
   lastRoll += 1000;
-  if (random(EGG_ODDS_PER_SEC) == 0)
+  if (random(appCfg.eggOddsPerSec) == 0)
     startEgg();
+}
+
+#define CONFIG_PATH "/sonif/config.json"
+
+void cfgReject(const char *key)
+{
+  Serial.printf("[CFG] bad value for \"%s\", using default\n", key);
+}
+
+// Call once after player.begin() has mounted the SD card. Never fails the
+// boot: on any problem the defaults in appCfg stay as they are.
+void loadConfig()
+{
+  File32 f = source.getAudioFs().open(CONFIG_PATH, O_RDONLY);
+  if (!f)
+  {
+    Serial.println("[CFG] " CONFIG_PATH " not found, using defaults");
+    return;
+  }
+  static char buf[CONFIG_MAX_BYTES + 1];
+  int n = f.read(buf, sizeof(buf));
+  f.close();
+  ConfigResult r = (n < 0) ? CFG_PARSE_ERROR : applyConfigJson(appCfg, buf, (size_t)n, cfgReject);
+  if (r == CFG_TOO_LARGE)
+    Serial.println("[CFG] file larger than 2048 bytes, using defaults");
+  else if (r == CFG_PARSE_ERROR)
+    Serial.println("[CFG] could not parse JSON, using defaults");
+  else
+    Serial.println("[CFG] " CONFIG_PATH " loaded");
+  Serial.printf("[CFG] main=%s egg=%s odds=1/%lu gain=%.2f resume=%d vol=%.2f fade=%lums touch=%lu/%lu led=%u codec=%.2f\n",
+                appCfg.mainFile, appCfg.eggFile, (unsigned long)appCfg.eggOddsPerSec, appCfg.overlayGain,
+                appCfg.eggResumesAfterPause, appCfg.playVolume, (unsigned long)appCfg.fadeMs,
+                (unsigned long)appCfg.touchPress, (unsigned long)appCfg.touchRelease,
+                appCfg.ledBrightness, appCfg.codecVolume);
 }
 
 // SDFAT: do nothing: pins are setup by the baord driver
@@ -388,7 +414,7 @@ void setup()
   // cfg.sdmmc_active = false;
   cfg.sd_active = true;
   kit.begin(cfg);
-  kit.setVolume(0.8);
+  kit.setVolume(appCfg.codecVolume);
   mixer.begin(MIXER_BUF_BYTES);
   mixer.setWeight(1, 0.0f); // overlay input silent until an egg plays
 
@@ -403,7 +429,7 @@ void setup()
   PinsESP32S3AISmartSpeaker.getTCA9555().digitalWrite(EXIO4, LOW);
 
   ledRing.begin();
-  ledRing.setBrightness(60); // cap current draw; 7 LEDs at full white can pull ~400mA
+  ledRing.setBrightness(appCfg.ledBrightness); // cap current draw; 7 LEDs at full white can pull ~400mA
   ledRing.clear();
   ledRing.show();
 
@@ -416,8 +442,17 @@ void setup()
   // simply goes inactive at end of file and loop() restarts it.
   player.setAutoNext(false);
 
+  // The card is mounted now: read the settings and apply the ones that were
+  // set with defaults earlier in setup().
+  loadConfig();
+  kit.setVolume(appCfg.codecVolume);
+  ledRing.setBrightness(appCfg.ledBrightness);
+#if !CALIBRATE_TOUCH
+  touchBtn.setThresholds(appCfg.touchPress, appCfg.touchRelease);
+#endif
+
   // select file with setPath() or setIndex()
-  player.setPath(loopFile);
+  player.setPath(appCfg.mainFile);
   // player.setIndex(0); // 2nd file
 
   checkEggFile();
@@ -453,10 +488,10 @@ void setup()
     }
     Serial.printf("[TOUCH CALIBRATION] touch avg = %lu\n", (unsigned long)(acc / (n ? n : 1)));
   }
-  Serial.println("[TOUCH CALIBRATION] pick TOUCH_PRESS_THRESHOLD closer to touch avg,");
-  Serial.println("[TOUCH CALIBRATION] TOUCH_RELEASE_THRESHOLD closer to idle avg, with a");
+  Serial.println("[TOUCH CALIBRATION] pick touchPress closer to touch avg,");
+  Serial.println("[TOUCH CALIBRATION] touchRelease closer to idle avg, with a");
   Serial.println("[TOUCH CALIBRATION] gap between them. Then set CALIBRATE_TOUCH to 0,");
-  Serial.println("[TOUCH CALIBRATION] fill in both #defines, and re-upload.");
+  Serial.println("[TOUCH CALIBRATION] put both in /sonif/config.json (touchPress, touchRelease) and reboot.");
   Serial.println("[TOUCH CALIBRATION] live raw value follows, for a sanity check:");
 #endif
 }
@@ -498,12 +533,11 @@ void loop()
   updateFade();
   updateLed();
 
-  // The fade-out has reached silence and the main sample is paused: the
-  // overlay stops for good (only the main sample resumes on the next touch).
-#if !EGG_RESUMES_AFTER_PAUSE
-  if (eggState == EGG_PLAYING && !touching && !player.isActive())
+  // The fade-out has reached silence and the main sample is paused: unless
+  // appCfg.eggResumesAfterPause is set, the overlay stops for good (only the
+  // main sample resumes on the next touch).
+  if (!appCfg.eggResumesAfterPause && eggState == EGG_PLAYING && !touching && !player.isActive())
     abortEgg();
-#endif
   rollEgg(touching);
 #endif
 
@@ -525,6 +559,6 @@ void loop()
   // Guarded by `paused` so a user-initiated pause isn't mistaken for EOF.
   if (!paused && !player.isActive())
   {
-    player.setPath(loopFile);
+    player.setPath(appCfg.mainFile);
   }
 }
