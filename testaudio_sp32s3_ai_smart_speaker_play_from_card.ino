@@ -184,7 +184,10 @@ void updateLed()
 
 // ---- Easter-egg overlay: /sonif/voice.mp3 on mixer input 1 ----
 const char *EGG_FILE = "/sonif/voice.mp3";
-const float OVERLAY_GAIN = 1.0f; // level relative to the main sample
+// Multiplies the shared fade volume for the overlay (main sample = 1.0). The
+// volume curve has a knee at 0.5 (PLAY_VOLUME * gain), so the step is steep:
+// 1.5 ~ +3.5 dB, 1.67 ~ +4.4 dB, 1.8 ~ +9 dB, 2.0 ~ +13 dB over 1.0.
+const float OVERLAY_GAIN = 1.5f;
 
 // What happens to a playing overlay when the pad is released:
 //   0 = it stops for good; only the main sample resumes on the next touch and
