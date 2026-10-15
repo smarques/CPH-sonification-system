@@ -82,12 +82,20 @@ inline bool floatIn(JsonVariantConst v, float lo, bool loInclusive, float hi, fl
 }  // namespace cfgdetail
 
 // Overrides fields of `c` from the JSON text. Only keys that are present,
-// of the right type and in range are applied; each rejected key is reported
+// of the right type and in range are applied (eggOddsPerSec is capped at
+// INT32_MAX because the sketch hands it to the signed 32-bit random()); each rejected key is reported
 // through `reject`. On CFG_PARSE_ERROR / CFG_TOO_LARGE `c` is left untouched.
 inline ConfigResult applyConfigJson(Config &c, const char *json, size_t len,
                                     ConfigRejectFn reject = nullptr) {
   using namespace cfgdetail;
   if (len > CONFIG_MAX_BYTES) return CFG_TOO_LARGE;
+
+  // Some editors (e.g. older Windows Notepad) prepend a UTF-8 byte-order mark,
+  // which the JSON parser would reject.
+  if (len >= 3 && (uint8_t)json[0] == 0xEF && (uint8_t)json[1] == 0xBB && (uint8_t)json[2] == 0xBF) {
+    json += 3;
+    len -= 3;
+  }
 
   JsonDocument doc;
   if (deserializeJson(doc, json, len)) return CFG_PARSE_ERROR;
@@ -98,7 +106,7 @@ inline ConfigResult applyConfigJson(Config &c, const char *json, size_t len,
 
   if (present("mainFile") && !str(doc["mainFile"], c.mainFile, sizeof(c.mainFile))) bad("mainFile");
   if (present("eggFile") && !str(doc["eggFile"], c.eggFile, sizeof(c.eggFile))) bad("eggFile");
-  if (present("eggOddsPerSec") && !uintIn(doc["eggOddsPerSec"], 1, UINT32_MAX, c.eggOddsPerSec)) bad("eggOddsPerSec");
+  if (present("eggOddsPerSec") && !uintIn(doc["eggOddsPerSec"], 1, INT32_MAX, c.eggOddsPerSec)) bad("eggOddsPerSec");
   if (present("overlayGain") && !floatIn(doc["overlayGain"], 0.0f, false, 3.0f, c.overlayGain)) bad("overlayGain");
   if (present("eggResumesAfterPause")) {
     if (doc["eggResumesAfterPause"].is<bool>()) c.eggResumesAfterPause = doc["eggResumesAfterPause"].as<bool>();
@@ -119,6 +127,7 @@ inline ConfigResult applyConfigJson(Config &c, const char *json, size_t len,
   if (c.touchRelease >= c.touchPress) {
     c.touchPress = CFG_DEF_TOUCH_PRESS;
     c.touchRelease = CFG_DEF_TOUCH_RELEASE;
+    bad("touchPress");
     bad("touchRelease");
   }
   return CFG_OK;

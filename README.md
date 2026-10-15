@@ -46,15 +46,15 @@ at the wrong pitch.
 The sketch reads this file **once at boot**; after editing it, reboot the
 board (reset button or power cycle). Every key is optional. Missing keys, keys
 of the wrong type and out-of-range values fall back to the default, and the
-serial log names any key that was rejected. If the file is missing or is not
-valid JSON, all defaults are used. A ready-to-edit copy with the default values
+serial log names any key that was rejected. If the file is missing, is not
+valid JSON, or is larger than 2048 bytes, all defaults are used. A ready-to-edit copy with the default values
 is in `sdcard-example/sonif/config.json`.
 
 | Key | Default | Meaning | Valid |
 |---|---|---|---|
-| `mainFile` | `/sonif/provasample.mp3` | Main looping sample | file path |
-| `eggFile` | `/sonif/voice.mp3` | Easter-egg sample | file path |
-| `eggOddsPerSec` | `600` | The voice starts with chance 1 in this number, rolled once per second of playing. Lower = more often (`3` is good for testing) | integer >= 1 |
+| `mainFile` | `/sonif/provasample.mp3` | Main looping sample | file path, 1 to 95 characters |
+| `eggFile` | `/sonif/voice.mp3` | Easter-egg sample | file path, 1 to 95 characters |
+| `eggOddsPerSec` | `600` | The voice starts with chance 1 in this number, rolled once per second of playing. Lower = more often (`3` is good for testing) | integer, 1 to 2147483647 |
 | `overlayGain` | `1.5` | Voice level relative to the main sample. The scale is steep: `1.0` reference, `1.5` about +3.5 dB, `1.8` about +9 dB, `2.0` about +13 dB | > 0 and <= 3 |
 | `eggResumesAfterPause` | `false` | `false`: voice stops when the pad is released. `true`: voice pauses and resumes in place | true / false |
 | `playVolume` | `0.3` | Steady playing volume of the main sample (also scales the LED glow) | > 0 and <= 1 |

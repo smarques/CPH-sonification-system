@@ -33,7 +33,7 @@ defaults and stay in the code as the defaults.
 |---|---|---|
 | mainFile | `loopFile` | non-empty string |
 | eggFile | `EGG_FILE` | non-empty string |
-| eggOddsPerSec | `EGG_ODDS_PER_SEC` | integer >= 1 |
+| eggOddsPerSec | `EGG_ODDS_PER_SEC` | integer 1..2147483647 (INT32_MAX: the sketch passes it to the signed 32-bit `random()`) |
 | overlayGain | `OVERLAY_GAIN` | 0 < x <= 3 |
 | eggResumesAfterPause | `EGG_RESUMES_AFTER_PAUSE` | boolean |
 | playVolume | `PLAY_VOLUME` | 0 < x <= 1 |
@@ -97,3 +97,8 @@ or pin numbers, any web/serial editing interface.
 6. `mainFile` pointing at a missing file: same behaviour as a missing main file
    today (no new crash); `eggFile` missing: egg disabled, as already specified.
 7. Compile with `CALIBRATE_TOUCH` 1 still works.
+
+## Changes after review
+- A leading UTF-8 byte-order mark is skipped before parsing.
+- `eggOddsPerSec` is capped at INT32_MAX.
+- The touch cross rule reports both `touchPress` and `touchRelease`.

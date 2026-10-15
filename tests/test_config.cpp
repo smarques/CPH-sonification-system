@@ -135,6 +135,29 @@ int main(int argc, char **argv) {
     exact.replace(0, 2, "{}");
     assert(run(c, exact) == CFG_OK);
   }
+  { // eggOddsPerSec is passed to a signed 32-bit random(): cap at INT32_MAX
+    Config c = defaultConfig();
+    assert(run(c, R"({"eggOddsPerSec":2147483647})") == CFG_OK && rejected.empty());
+    assert(c.eggOddsPerSec == 2147483647u);
+    Config d = defaultConfig();
+    assert(run(d, R"({"eggOddsPerSec":2147483648})") == CFG_OK && rejectedKey("eggOddsPerSec"));
+    assert(d.eggOddsPerSec == 600);
+    Config e = defaultConfig();
+    assert(run(e, R"({"eggOddsPerSec":4294967295})") == CFG_OK && rejectedKey("eggOddsPerSec"));
+    assert(e.eggOddsPerSec == 600);
+  }
+  { // UTF-8 byte-order mark (editors on Windows add it) is skipped
+    Config c = defaultConfig();
+    assert(run(c, "\xEF\xBB\xBF{\"fadeMs\":400}") == CFG_OK && rejected.empty());
+    assert(c.fadeMs == 400);
+    Config d = defaultConfig();
+    assert(run(d, "\xEF\xBB\xBF") == CFG_PARSE_ERROR);  // BOM only
+  }
+  { // the touch cross rule names both keys
+    Config c = defaultConfig();
+    assert(run(c, R"({"touchPress":50000})") == CFG_OK);
+    assert(rejectedKey("touchPress") && rejectedKey("touchRelease"));
+  }
   { // null reject callback is allowed
     Config c = defaultConfig();
     assert(applyConfigJson(c, "{\"fadeMs\":\"x\"}", 14) == CFG_OK);
