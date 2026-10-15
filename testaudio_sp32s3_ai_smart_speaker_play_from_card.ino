@@ -1,0 +1,247 @@
+/**
+ * @file player-sdfat-audiokit.ino
+ * @brief SDFAT Audio Player example for ESP32-S3-AI-Smart-Speaker.
+ * Unfortunatly the SD cd pin is mapped to EXIO4 and not to a regular GPIO pin.
+ * This requires the custom functions SdCsInit and SdCsWrite. Make sure that
+ * SD_CHIP_SELECT_MODE is set to 1 in SdFatConfig.h.
+ * 
+ * This makes sure that the SD is only active when it is actually used, so that
+ * we can extend the battery life!
+ * 
+ * Please note that this examples also works w/o the custom functions since the 
+ * AudioKit driver already configures the EXIO4 pin for SD use.
+ * 
+ * Dependencies:
+ * - https://github.com/pschatzmann/arduino-audio-tools
+ * - https://github.com/pschatzmann/arduino-audio-driver
+ * - https://github.com/greiman/SdFat
+ * 
+ * @author Phil Schatzmann
+ * @copyright GPLv3
+ */
+
+#include "AudioTools.h"
+#include "AudioTools/AudioLibs/AudioBoardStream.h"
+#include "AudioTools/Disk/AudioSourceSDFAT.h"  // or AudioSourceIdxSDMMC.h
+#include "AudioTools/AudioCodecs/CodecMP3Helix.h"
+#include "CapacitiveButton.h"  // vendored + patched for ESP32-S3, see CapacitiveButton.cpp
+#include <Adafruit_NeoPixel.h>
+
+
+const char* startFilePath = "/";
+const char* ext = "mp3";
+AudioSourceSDFAT source(startFilePath, ext, -1);
+AudioBoardStream kit(ESP32S3AISmartSpeaker);
+MP3DecoderHelix decoder;  // or change to MP3DecoderMAD
+AudioPlayer player(source, kit, decoder);
+const char* loopFile = "/sonif/provasample.mp3";
+
+// ---- Touch trigger: hold to play, release to pause (resumes from the same
+// position on the next touch) ----
+#define TOUCH_PIN 8  // T8, verified free (I2C/I2S here use GPIO10-16)
+
+// STEP 1 (done): calibrated on hardware -- idle ~60000, touch >100000.
+#define CALIBRATE_TOUCH 0
+
+// Picked with hysteresis margin on both sides of the measured clusters
+// (idle ~60000, touch >100000): releaseThreshold sits ~13000 above idle,
+// pressThreshold sits comfortably below the touch reading. Re-run Step 1
+// (CALIBRATE_TOUCH=1) and adjust these if presses feel unreliable.
+#define TOUCH_PRESS_THRESHOLD 87000UL
+#define TOUCH_RELEASE_THRESHOLD 73000UL
+
+#if !CALIBRATE_TOUCH
+CapacitiveButton touchBtn(TOUCH_PIN, TOUCH_PRESS_THRESHOLD, TOUCH_RELEASE_THRESHOLD);
+#endif
+// True while the user has paused playback, so the end-of-file auto-loop
+// below (which also sees isActive()==false) doesn't restart the file
+// instead of staying paused.
+bool paused = false;
+
+// ---- Volume fade on play/pause ----
+// AudioPlayer has its own auto-fade (Fade.h), but it's fixed at the length
+// of one copy buffer (~6ms at 1024 bytes/44100Hz stereo) -- too short to
+// hear as a fade, which is why play/pause sounded abrupt. This ramps
+// player.setVolume() over FADE_MS instead, independent of buffer size.
+const float PLAY_VOLUME = 0.3f;  // steady-state playing volume
+const uint32_t FADE_MS = 150;    // fade duration; raise for a slower fade
+
+enum FadeState { FADE_IDLE,
+                 FADE_IN,
+                 FADE_OUT };
+FadeState fadeState = FADE_IDLE;
+float currentVolume = 0.0f;  // tracks where the ramp actually is right now
+float fadeFromVolume = 0.0f;
+uint32_t fadeStartMs = 0;
+
+void beginFade(FadeState dir) {
+  fadeState = dir;
+  fadeStartMs = millis();
+  fadeFromVolume = currentVolume;  // ramp from wherever we actually are, so
+                                   // a re-touch mid-fade reverses smoothly
+                                   // instead of jumping
+}
+
+void updateFade() {
+  if (fadeState == FADE_IDLE) return;
+  float t = (millis() - fadeStartMs) / (float)FADE_MS;
+  bool done = (t >= 1.0f);
+  if (done) t = 1.0f;
+  float target = (fadeState == FADE_IN) ? PLAY_VOLUME : 0.0f;
+  currentVolume = fadeFromVolume + (target - fadeFromVolume) * t;
+  player.setVolume(currentVolume);
+  if (done) {
+    // Only stop feeding I2S once the fade-OUT has actually reached silence --
+    // pausing before then is exactly the abrupt cut this was meant to fix.
+    if (fadeState == FADE_OUT) player.setActive(false);
+    fadeState = FADE_IDLE;
+  }
+}
+
+// ---- RGB LED ring: white while playing, brightness synced to the same fade ----
+// This board's "LED" pin (GPIO38) is actually a 7-LED WS2812B ring driven
+// over the WS2812 protocol, not a plain on/off GPIO -- confirmed against the
+// board's own documentation (the driver only ever calls pinMode(38, OUTPUT),
+// never digitalWrite, so NeoPixel can own the pin without conflict).
+#define LED_PIN 38
+#define LED_COUNT 7
+Adafruit_NeoPixel ledRing(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
+
+void updateLed() {
+  static uint32_t lastUpdate = 0;
+  if (millis() - lastUpdate < 20) return;  // ~50Hz refresh is plenty for a fade
+  lastUpdate = millis();
+
+  uint8_t level = (uint8_t)(255.0f * (currentVolume / PLAY_VOLUME));
+  uint32_t white = ledRing.Color(level, level, level);
+  for (int i = 0; i < LED_COUNT; i++) ledRing.setPixelColor(i, white);
+  ledRing.show();
+}
+
+// SDFAT: do nothing: pins are setup by the baord driver
+// void sdCsInit(SdCsPin_t pin) {}
+
+// // SDFAT: activate/deactivate the CS pin
+// void sdCsWrite(SdCsPin_t pin, bool level) {
+//   kit.digitalWrite(EXIO4, level);
+// }
+
+void setup() {
+  Serial.begin(115200);
+  delay(2000);
+  // Info level logs every single StreamCopy::copy() call (StreamCopy.h:185)
+  // -- ~170 lines/sec at this buffer size/sample rate. Warning keeps real
+  // problems (sd.begin failed, decoder errors) visible without the flood.
+  AudioToolsLogger.begin(Serial, AudioToolsLogLevel::Warning);
+
+  // setup output
+  auto cfg = kit.defaultConfig(TX_MODE);
+  //cfg.sdmmc_active = false;
+  cfg.sd_active = true;
+  kit.begin(cfg);
+  kit.setVolume(0.8);
+
+  // The board driver never asserts the SD chip select on its own:
+  // AudioDriver::begin() sets sd_active from the config and then calls
+  // setSDMMCActive(), which clears sd_active unconditionally
+  // (DriverDeviceInfo.h:245-246). Since the source is constructed with
+  // chipSelect = -1, SdFat does not drive a CS either, so sd.begin() fails.
+  // Asserting EXIO4 LOW here selects the card for the whole session.
+  // (LOW verified on hardware; the "activate SD CS" comment at
+  // ESP32S3AISmartSpeaker.h:95, which writes true, is wrong.)
+  PinsESP32S3AISmartSpeaker.getTCA9555().digitalWrite(EXIO4, LOW);
+
+  ledRing.begin();
+  ledRing.setBrightness(60);  // cap current draw; 7 LEDs at full white can pull ~400mA
+  ledRing.clear();
+  ledRing.show();
+
+  // setup player: must be after
+  player.begin();
+  player.setVolume(0.0f);  // silent until the first touch fades it in
+
+  // Must come after begin(): begin() copies autonext from the source, where
+  // AudioSourceSDFAT::isAutoNext() returns true. With autonext off the player
+  // simply goes inactive at end of file and loop() restarts it.
+  player.setAutoNext(false);
+
+  // select file with setPath() or setIndex()
+  player.setPath(loopFile);
+  // player.setIndex(0); // 2nd file
+
+#if CALIBRATE_TOUCH
+  Serial.println();
+  Serial.printf("[TOUCH CALIBRATION] pin GPIO%d (T%d)\n", TOUCH_PIN, TOUCH_PIN);
+  Serial.println("[TOUCH CALIBRATION] keep your finger OFF the pad...");
+  delay(1500);
+  {
+    uint32_t acc = 0;
+    uint16_t n = 0;
+    unsigned long endAt = millis() + 1000;
+    while (millis() < endAt) {
+      acc += touchRead(TOUCH_PIN);
+      n++;
+      delay(2);
+    }
+    Serial.printf("[TOUCH CALIBRATION] idle avg  = %lu\n", (unsigned long)(acc / (n ? n : 1)));
+  }
+  Serial.println("[TOUCH CALIBRATION] now TOUCH and HOLD the pad...");
+  delay(1500);
+  {
+    uint32_t acc = 0;
+    uint16_t n = 0;
+    unsigned long endAt = millis() + 1000;
+    while (millis() < endAt) {
+      acc += touchRead(TOUCH_PIN);
+      n++;
+      delay(2);
+    }
+    Serial.printf("[TOUCH CALIBRATION] touch avg = %lu\n", (unsigned long)(acc / (n ? n : 1)));
+  }
+  Serial.println("[TOUCH CALIBRATION] pick TOUCH_PRESS_THRESHOLD closer to touch avg,");
+  Serial.println("[TOUCH CALIBRATION] TOUCH_RELEASE_THRESHOLD closer to idle avg, with a");
+  Serial.println("[TOUCH CALIBRATION] gap between them. Then set CALIBRATE_TOUCH to 0,");
+  Serial.println("[TOUCH CALIBRATION] fill in both #defines, and re-upload.");
+  Serial.println("[TOUCH CALIBRATION] live raw value follows, for a sanity check:");
+#endif
+}
+
+void loop() {
+#if CALIBRATE_TOUCH
+  static uint32_t lastPrint = 0;
+  if (millis() - lastPrint > 300) {
+    lastPrint = millis();
+    Serial.printf("[TOUCH CALIBRATION] live raw = %u\n", touchRead(TOUCH_PIN));
+  }
+#else
+  touchBtn.update();
+  ButtonState touchState = touchBtn.getState();
+  bool touching = (touchState == BUTTON_PRESSED || touchState == BUTTON_HELD);
+
+  if (touching) {
+    if (!player.isActive()) {
+      player.setActive(true);  // resume exactly where it paused
+      Serial.println("[TOUCH] play (fade in)");
+    }
+    if (fadeState != FADE_IN) beginFade(FADE_IN);
+    paused = false;
+  } else {
+    if (player.isActive() && fadeState != FADE_OUT) {
+      Serial.println("[TOUCH] pause (fade out)");
+      beginFade(FADE_OUT);
+    }
+    paused = true;
+  }
+  updateFade();
+  updateLed();
+#endif
+
+  player.copy();
+
+  // End of file: reopen it from the start. The player drops out of the active
+  // state ~500ms after the last data (AudioSource::timeout_auto_next_value).
+  // Guarded by `paused` so a user-initiated pause isn't mistaken for EOF.
+  if (!paused && !player.isActive()) {
+    player.setPath(loopFile);
+  }
+}
