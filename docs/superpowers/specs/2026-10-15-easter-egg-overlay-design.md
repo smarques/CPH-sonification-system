@@ -13,9 +13,10 @@ second, longer sample (`/sonif/voice.mp3`) on top of it, as a rare "easter egg".
   (1 in 600, about once per 10 minutes of actual playing). Released time does
   not count. Odds are a single constant for easy tuning.
 - **No self-overlap:** rolls only happen while the overlay is idle.
-- **Fade/pause with main:** the overlay uses the same `currentVolume` fade.
-  Releasing the pad fades and pauses both; the next touch resumes both from
-  where they stopped (a half-played overlay continues, it does not restart).
+- **Fade/stop with main:** the overlay uses the same `currentVolume` fade.
+  Releasing the pad fades both out; the main sample then pauses and resumes on
+  the next touch, while the overlay is stopped for good (see "Changes after
+  review"). It only returns via the random roll, always from the start.
 - **Completion:** at end of file the overlay goes idle and rolling resumes.
 - **Level:** `OVERLAY_GAIN` (default 1.0) sets its level relative to the main
   sample.
@@ -67,3 +68,6 @@ eggState == EGG_IDLE`.
   decoded file's sample rate as before.
 - While the overlay plays, input 0 is padded with silence if the main sample
   stalls (end-of-file gap), so the overlay does not freeze at each loop.
+- Overlay no longer resumes: when a fade-out reaches silence and the pad is
+  not touched, `abortEgg()` closes the overlay, clears its mixer buffer and
+  zeroes its weight. A re-touch before the fade-out finishes leaves it playing.

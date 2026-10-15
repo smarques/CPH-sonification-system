@@ -247,13 +247,24 @@ void stopEgg() {
   Serial.println("[EGG] done");
 }
 
+// Pad released: the overlay does not resume later. Drop whatever it already
+// pushed into the mixer and silence its input at once, so nothing stale
+// plays on the next touch. Whether it ever returns is up to rollEgg().
+void abortEgg() {
+  stopEgg();
+  BaseBuffer<int16_t>* b = mixer.getBuffer(1);
+  if (b != nullptr) b->clear();
+  eggMixLevel = 0.0f;
+  mixer.setWeight(1, 0.0f);
+}
+
 // Called every loop pass. Decodes overlay data only while the main sample is
-// actually running (so both pause together). Keeps input 1 at least as full
+// actually running. Keeps input 1 at least as full
 // as input 0 so the mixer never has to splice silence into the overlay, and
 // keeps going while the main sample is stalled (end-of-file gap).
 void serviceEgg() {
   if (eggState != EGG_PLAYING) return;
-  if (!player.isActive()) return;  // paused: freeze the overlay in place
+  if (!player.isActive()) return;  // main paused (EOF gap): hold the overlay
   updateEggVolume();
   bool mainStalled = millis() - lastMainDataMs > 80;
   for (int n = 0; n < 4; n++) {
@@ -420,6 +431,9 @@ void loop() {
   updateFade();
   updateLed();
 
+  // The fade-out has reached silence and the main sample is paused: the
+  // overlay stops for good (only the main sample resumes on the next touch).
+  if (eggState == EGG_PLAYING && !touching && !player.isActive()) abortEgg();
   rollEgg(touching);
 #endif
 
