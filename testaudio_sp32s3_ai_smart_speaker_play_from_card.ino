@@ -33,7 +33,48 @@ const char* ext = "mp3";
 AudioSourceSDFAT source(startFilePath, ext, -1);
 AudioBoardStream kit(ESP32S3AISmartSpeaker);
 MP3DecoderHelix decoder;  // or change to MP3DecoderMAD
-AudioPlayer player(source, kit, decoder);
+
+enum FadeState { FADE_IDLE,
+                 FADE_IN,
+                 FADE_OUT };
+
+// ---- Mixer: main loop on input 0, easter-egg overlay on input 1 ----
+// One decoded MP3 frame is 1152 stereo int16 samples = 4608 bytes, so each
+// input buffer must hold at least that plus headroom.
+const int MIXER_BUF_BYTES = 8192;
+const int MP3_FRAME_BYTES = 4608;
+// setWeight() is normalised, so two inputs at weight 1 halve the level.
+// Doubling the player volume cancels that for the main sample.
+const float MIX_MAKEUP = 2.0f;
+
+OutputMixer<int16_t> mixer(kit, 2);
+
+// Print adapter: forwards writes to one fixed mixer input (the mixer's own
+// auto-index would otherwise expect strict 0,1,0,1 alternation).
+class MixerInput : public Print {
+ public:
+  MixerInput(OutputMixer<int16_t>& m, int idx) : _m(m), _idx(idx) {}
+  size_t write(uint8_t) override { return 0; }
+  size_t write(const uint8_t* data, size_t len) override { return _m.write(_idx, data, len); }
+  int availableForWrite() override { return _m.availableForWrite(_idx); }
+
+ private:
+  OutputMixer<int16_t>& _m;
+  int _idx;
+};
+MixerInput mixIn0(mixer, 0);
+MixerInput mixIn1(mixer, 1);
+
+AudioPlayer player(source, mixIn0, decoder);
+
+// The mixer emits min(available) over all inputs, so an idle input 1 would
+// block input 0. Top input 1 up with silence to match input 0, then flush.
+void pumpMixer() {
+  int gap = mixer.available(0) - mixer.available(1);
+  gap -= gap % 4;  // keep stereo int16 frames aligned
+  if (gap > 0) mixer.writeSilence(1, gap);
+  mixer.flushMixer();
+}
 const char* loopFile = "/sonif/provasample.mp3";
 
 // ---- Touch trigger: hold to play, release to pause (resumes from the same
@@ -66,9 +107,6 @@ bool paused = false;
 const float PLAY_VOLUME = 0.3f;  // steady-state playing volume
 const uint32_t FADE_MS = 150;    // fade duration; raise for a slower fade
 
-enum FadeState { FADE_IDLE,
-                 FADE_IN,
-                 FADE_OUT };
 FadeState fadeState = FADE_IDLE;
 float currentVolume = 0.0f;  // tracks where the ramp actually is right now
 float fadeFromVolume = 0.0f;
@@ -89,7 +127,7 @@ void updateFade() {
   if (done) t = 1.0f;
   float target = (fadeState == FADE_IN) ? PLAY_VOLUME : 0.0f;
   currentVolume = fadeFromVolume + (target - fadeFromVolume) * t;
-  player.setVolume(currentVolume);
+  player.setVolume(constrain(currentVolume * MIX_MAKEUP, 0.0f, 1.0f));
   if (done) {
     // Only stop feeding I2S once the fade-OUT has actually reached silence --
     // pausing before then is exactly the abrupt cut this was meant to fix.
@@ -140,6 +178,7 @@ void setup() {
   cfg.sd_active = true;
   kit.begin(cfg);
   kit.setVolume(0.8);
+  mixer.begin(MIXER_BUF_BYTES);
 
   // The board driver never asserts the SD chip select on its own:
   // AudioDriver::begin() sets sd_active from the config and then calls
@@ -236,7 +275,10 @@ void loop() {
   updateLed();
 #endif
 
-  player.copy();
+  // Only decode when input 0 can take a whole frame; otherwise the mixer
+  // drops the write ("Available Buffer too small") and the audio glitches.
+  if (mixer.availableForWrite(0) >= MP3_FRAME_BYTES) player.copy();
+  pumpMixer();
 
   // End of file: reopen it from the start. The player drops out of the active
   // state ~500ms after the last data (AudioSource::timeout_auto_next_value).
