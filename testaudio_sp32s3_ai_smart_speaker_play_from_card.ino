@@ -4,39 +4,41 @@
  * Unfortunatly the SD cd pin is mapped to EXIO4 and not to a regular GPIO pin.
  * This requires the custom functions SdCsInit and SdCsWrite. Make sure that
  * SD_CHIP_SELECT_MODE is set to 1 in SdFatConfig.h.
- * 
+ *
  * This makes sure that the SD is only active when it is actually used, so that
  * we can extend the battery life!
- * 
- * Please note that this examples also works w/o the custom functions since the 
+ *
+ * Please note that this examples also works w/o the custom functions since the
  * AudioKit driver already configures the EXIO4 pin for SD use.
- * 
+ *
  * Dependencies:
  * - https://github.com/pschatzmann/arduino-audio-tools
  * - https://github.com/pschatzmann/arduino-audio-driver
  * - https://github.com/greiman/SdFat
- * 
+ *
  * @author Phil Schatzmann
  * @copyright GPLv3
  */
 
 #include "AudioTools.h"
 #include "AudioTools/AudioLibs/AudioBoardStream.h"
-#include "AudioTools/Disk/AudioSourceSDFAT.h"  // or AudioSourceIdxSDMMC.h
+#include "AudioTools/Disk/AudioSourceSDFAT.h" // or AudioSourceIdxSDMMC.h
 #include "AudioTools/AudioCodecs/CodecMP3Helix.h"
-#include "CapacitiveButton.h"  // vendored + patched for ESP32-S3, see CapacitiveButton.cpp
+#include "CapacitiveButton.h" // vendored + patched for ESP32-S3, see CapacitiveButton.cpp
 #include <Adafruit_NeoPixel.h>
 
-
-const char* startFilePath = "/";
-const char* ext = "mp3";
+const char *startFilePath = "/";
+const char *ext = "mp3";
 AudioSourceSDFAT source(startFilePath, ext, -1);
 AudioBoardStream kit(ESP32S3AISmartSpeaker);
-MP3DecoderHelix decoder;  // or change to MP3DecoderMAD
+MP3DecoderHelix decoder; // or change to MP3DecoderMAD
 
-enum FadeState { FADE_IDLE,
-                 FADE_IN,
-                 FADE_OUT };
+enum FadeState
+{
+  FADE_IDLE,
+  FADE_IN,
+  FADE_OUT
+};
 
 // ---- Mixer: main loop on input 0, easter-egg overlay on input 1 ----
 // One decoded MP3 frame is 1152 stereo int16 samples = 4608 bytes, so each
@@ -57,15 +59,16 @@ OutputMixer<int16_t> mixer(kit, 2);
 
 // Print adapter: forwards writes to one fixed mixer input (the mixer's own
 // auto-index would otherwise expect strict 0,1,0,1 alternation).
-class MixerInput : public Print {
- public:
-  MixerInput(OutputMixer<int16_t>& m, int idx) : _m(m), _idx(idx) {}
+class MixerInput : public Print
+{
+public:
+  MixerInput(OutputMixer<int16_t> &m, int idx) : _m(m), _idx(idx) {}
   size_t write(uint8_t) override { return 0; }
-  size_t write(const uint8_t* data, size_t len) override { return _m.write(_idx, data, len); }
+  size_t write(const uint8_t *data, size_t len) override { return _m.write(_idx, data, len); }
   int availableForWrite() override { return _m.availableForWrite(_idx); }
 
- private:
-  OutputMixer<int16_t>& _m;
+private:
+  OutputMixer<int16_t> &_m;
   int _idx;
 };
 MixerInput mixIn0(mixer, 0);
@@ -77,20 +80,23 @@ AudioPlayer player(source, mixIn0, decoder, &kit);
 
 // Silence in small chunks. (OutputMixer::writeSilence puts the whole run on
 // the stack, which overflows the 8 KB loop-task stack for multi-KB gaps.)
-void writeZeros(int idx, int bytes) {
+void writeZeros(int idx, int bytes)
+{
   static const uint8_t zeros[1024] = {0};
-  bytes -= bytes % 4;  // keep stereo int16 frames aligned
-  while (bytes > 0) {
+  bytes -= bytes % 4; // keep stereo int16 frames aligned
+  while (bytes > 0)
+  {
     int n = min(bytes, 1024);
-    if (mixer.write(idx, zeros, n) != (size_t)n) return;  // buffer full
+    if (mixer.write(idx, zeros, n) != (size_t)n)
+      return; // buffer full
     bytes -= n;
   }
 }
-const char* loopFile = "/sonif/provasample.mp3";
+const char *loopFile = "/sonif/provasample.mp3";
 
 // ---- Touch trigger: hold to play, release to pause (resumes from the same
 // position on the next touch) ----
-#define TOUCH_PIN 8  // T8, verified free (I2C/I2S here use GPIO10-16)
+#define TOUCH_PIN 8 // T8, verified free (I2C/I2S here use GPIO10-16)
 
 // STEP 1 (done): calibrated on hardware -- idle ~60000, touch >100000.
 #define CALIBRATE_TOUCH 0
@@ -115,34 +121,40 @@ bool paused = false;
 // of one copy buffer (~6ms at 1024 bytes/44100Hz stereo) -- too short to
 // hear as a fade, which is why play/pause sounded abrupt. This ramps
 // player.setVolume() over FADE_MS instead, independent of buffer size.
-const float PLAY_VOLUME = 0.3f;  // steady-state playing volume
-const uint32_t FADE_MS = 150;    // fade duration; raise for a slower fade
+const float PLAY_VOLUME = 0.3f; // steady-state playing volume
+const uint32_t FADE_MS = 150;   // fade duration; raise for a slower fade
 
 FadeState fadeState = FADE_IDLE;
-float currentVolume = 0.0f;  // tracks where the ramp actually is right now
+float currentVolume = 0.0f; // tracks where the ramp actually is right now
 float fadeFromVolume = 0.0f;
 uint32_t fadeStartMs = 0;
 
-void beginFade(FadeState dir) {
+void beginFade(FadeState dir)
+{
   fadeState = dir;
   fadeStartMs = millis();
-  fadeFromVolume = currentVolume;  // ramp from wherever we actually are, so
-                                   // a re-touch mid-fade reverses smoothly
-                                   // instead of jumping
+  fadeFromVolume = currentVolume; // ramp from wherever we actually are, so
+                                  // a re-touch mid-fade reverses smoothly
+                                  // instead of jumping
 }
 
-void updateFade() {
-  if (fadeState == FADE_IDLE) return;
+void updateFade()
+{
+  if (fadeState == FADE_IDLE)
+    return;
   float t = (millis() - fadeStartMs) / (float)FADE_MS;
   bool done = (t >= 1.0f);
-  if (done) t = 1.0f;
+  if (done)
+    t = 1.0f;
   float target = (fadeState == FADE_IN) ? PLAY_VOLUME : 0.0f;
   currentVolume = fadeFromVolume + (target - fadeFromVolume) * t;
   player.setVolume(currentVolume);
-  if (done) {
+  if (done)
+  {
     // Only stop feeding I2S once the fade-OUT has actually reached silence --
     // pausing before then is exactly the abrupt cut this was meant to fix.
-    if (fadeState == FADE_OUT) player.setActive(false);
+    if (fadeState == FADE_OUT)
+      player.setActive(false);
     fadeState = FADE_IDLE;
   }
 }
@@ -156,20 +168,23 @@ void updateFade() {
 #define LED_COUNT 7
 Adafruit_NeoPixel ledRing(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
 
-void updateLed() {
+void updateLed()
+{
   static uint32_t lastUpdate = 0;
-  if (millis() - lastUpdate < 20) return;  // ~50Hz refresh is plenty for a fade
+  if (millis() - lastUpdate < 20)
+    return; // ~50Hz refresh is plenty for a fade
   lastUpdate = millis();
 
   uint8_t level = (uint8_t)(255.0f * (currentVolume / PLAY_VOLUME));
   uint32_t white = ledRing.Color(level, level, level);
-  for (int i = 0; i < LED_COUNT; i++) ledRing.setPixelColor(i, white);
+  for (int i = 0; i < LED_COUNT; i++)
+    ledRing.setPixelColor(i, white);
   ledRing.show();
 }
 
 // ---- Easter-egg overlay: /sonif/voice.mp3 on mixer input 1 ----
-const char* EGG_FILE = "/sonif/voice.mp3";
-const float OVERLAY_GAIN = 1.0f;  // level relative to the main sample
+const char *EGG_FILE = "/sonif/voice.mp3";
+const float OVERLAY_GAIN = 1.0f; // level relative to the main sample
 
 // What happens to a playing overlay when the pad is released:
 //   0 = it stops for good; only the main sample resumes on the next touch and
@@ -177,8 +192,11 @@ const float OVERLAY_GAIN = 1.0f;  // level relative to the main sample
 //   1 = it pauses with the main sample and resumes from the same position.
 #define EGG_RESUMES_AFTER_PAUSE 0
 
-enum EggState { EGG_IDLE,
-                EGG_PLAYING };
+enum EggState
+{
+  EGG_IDLE,
+  EGG_PLAYING
+};
 EggState eggState = EGG_IDLE;
 
 File32 eggFile;
@@ -192,9 +210,11 @@ StreamCopy eggCopy(eggDec, eggFile, COPY_BYTES);
 bool eggEnabled = true;
 
 // Call once after player.begin() has mounted the SD card.
-void checkEggFile() {
+void checkEggFile()
+{
   File32 f = source.getAudioFs().open(EGG_FILE, O_RDONLY);
-  if (!f) {
+  if (!f)
+  {
     eggEnabled = false;
     Serial.printf("[EGG] %s not found -> easter egg disabled\n", EGG_FILE);
     return;
@@ -204,22 +224,27 @@ void checkEggFile() {
 }
 
 // Same fade as the main sample: currentVolume tracks the shared fade.
-void updateEggVolume() {
+void updateEggVolume()
+{
   eggVol.setVolume(constrain(currentVolume * OVERLAY_GAIN, 0.0f, 1.0f));
 }
 
 // Mixer weight of input 1: 0 while idle, ramped to 1 while the overlay plays
 // (then both inputs are mixed at equal level), and back down afterwards.
 float eggMixLevel = 0.0f;
-void updateEggMix() {
+void updateEggMix()
+{
   static uint32_t lastMs = 0;
   uint32_t now = millis();
   float step = (now - lastMs) / (float)EGG_MIX_FADE_MS;
   lastMs = now;
   float target = (eggState == EGG_PLAYING) ? 1.0f : 0.0f;
-  if (eggMixLevel == target) return;
-  if (eggMixLevel < target) eggMixLevel = min(target, eggMixLevel + step);
-  else eggMixLevel = max(target, eggMixLevel - step);
+  if (eggMixLevel == target)
+    return;
+  if (eggMixLevel < target)
+    eggMixLevel = min(target, eggMixLevel + step);
+  else
+    eggMixLevel = max(target, eggMixLevel - step);
   mixer.setWeight(1, eggMixLevel);
 }
 
@@ -227,16 +252,19 @@ void updateEggMix() {
 // ~500 ms gap at end-of-file while the player is still "active".
 uint32_t lastMainDataMs = 0;
 
-bool startEgg() {
-  if (!eggEnabled) return false;
+bool startEgg()
+{
+  if (!eggEnabled)
+    return false;
   eggFile = source.getAudioFs().open(EGG_FILE, O_RDONLY);
-  if (!eggFile) {
+  if (!eggFile)
+  {
     // File vanished or card glitch after boot: disable instead of retrying
     Serial.printf("[EGG] cannot open %s -> easter egg disabled\n", EGG_FILE);
     eggEnabled = false;
     return false;
   }
-  auto info = kit.audioInfo();  // assumed identical to the main file (spec)
+  auto info = kit.audioInfo(); // assumed identical to the main file (spec)
   eggVol.begin(info);
   eggDec.begin(info);
   eggCopy.begin(eggDec, eggFile);
@@ -245,7 +273,8 @@ bool startEgg() {
   return true;
 }
 
-void stopEgg() {
+void stopEgg()
+{
   eggDec.end();
   eggVol.end();
   eggFile.close();
@@ -256,10 +285,12 @@ void stopEgg() {
 // Pad released: the overlay does not resume later. Drop whatever it already
 // pushed into the mixer and silence its input at once, so nothing stale
 // plays on the next touch. Whether it ever returns is up to rollEgg().
-void abortEgg() {
+void abortEgg()
+{
   stopEgg();
-  BaseBuffer<int16_t>* b = mixer.getBuffer(1);
-  if (b != nullptr) b->clear();
+  BaseBuffer<int16_t> *b = mixer.getBuffer(1);
+  if (b != nullptr)
+    b->clear();
   eggMixLevel = 0.0f;
   mixer.setWeight(1, 0.0f);
 }
@@ -268,18 +299,25 @@ void abortEgg() {
 // actually running. Keeps input 1 at least as full
 // as input 0 so the mixer never has to splice silence into the overlay, and
 // keeps going while the main sample is stalled (end-of-file gap).
-void serviceEgg() {
-  if (eggState != EGG_PLAYING) return;
-  if (!player.isActive()) return;  // main paused (EOF gap): hold the overlay
+void serviceEgg()
+{
+  if (eggState != EGG_PLAYING)
+    return;
+  if (!player.isActive())
+    return; // main paused (EOF gap): hold the overlay
   updateEggVolume();
   bool mainStalled = millis() - lastMainDataMs > 80;
-  for (int n = 0; n < 4; n++) {
-    if (eggFile.available() == 0) {  // all file data consumed
+  for (int n = 0; n < 4; n++)
+  {
+    if (eggFile.available() == 0)
+    { // all file data consumed
       stopEgg();
       return;
     }
-    if (mixer.availableForWrite(1) < MP3_FRAME_BYTES) return;
-    if (!mainStalled && mixer.available(1) >= mixer.available(0)) return;
+    if (mixer.availableForWrite(1) < MP3_FRAME_BYTES)
+      return;
+    if (!mainStalled && mixer.available(1) >= mixer.available(0))
+      return;
     eggCopy.copy();
   }
 }
@@ -288,11 +326,16 @@ void serviceEgg() {
 // block input 0: while no overlay plays, top input 1 up with silence. While
 // one plays and the main sample is stalled, pad input 0 instead so the
 // overlay keeps flowing. Then flush.
-void pumpMixer() {
+void pumpMixer()
+{
   int a0 = mixer.available(0), a1 = mixer.available(1);
-  if (eggState == EGG_IDLE) {
-    if (a0 > a1) writeZeros(1, a0 - a1);
-  } else if (a1 > a0 && player.isActive() && millis() - lastMainDataMs > 80) {
+  if (eggState == EGG_IDLE)
+  {
+    if (a0 > a1)
+      writeZeros(1, a0 - a1);
+  }
+  else if (a1 > a0 && player.isActive() && millis() - lastMainDataMs > 80)
+  {
     writeZeros(0, a1 - a0);
   }
   mixer.flushMixer();
@@ -300,19 +343,23 @@ void pumpMixer() {
 
 // 1 in EGG_ODDS_PER_SEC, rolled once per second of actual playing
 // (about once per 10 minutes at 600). Lower for testing, restore to 600.
-#define EGG_ODDS_PER_SEC 600
+#define EGG_ODDS_PER_SEC 600 // 600
 
 // Roll the dice once a second, only while touching, the main sample is
 // running and no overlay is playing (so it can never overlap itself).
-void rollEgg(bool touching) {
+void rollEgg(bool touching)
+{
   static uint32_t lastRoll = 0;
-  if (!eggEnabled || !touching || eggState != EGG_IDLE || !player.isActive()) {
-    lastRoll = millis();  // time not playing does not count
+  if (!eggEnabled || !touching || eggState != EGG_IDLE || !player.isActive())
+  {
+    lastRoll = millis(); // time not playing does not count
     return;
   }
-  if (millis() - lastRoll < 1000) return;
+  if (millis() - lastRoll < 1000)
+    return;
   lastRoll += 1000;
-  if (random(EGG_ODDS_PER_SEC) == 0) startEgg();
+  if (random(EGG_ODDS_PER_SEC) == 0)
+    startEgg();
 }
 
 // SDFAT: do nothing: pins are setup by the baord driver
@@ -323,9 +370,10 @@ void rollEgg(bool touching) {
 //   kit.digitalWrite(EXIO4, level);
 // }
 
-void setup() {
+void setup()
+{
   Serial.begin(115200);
-  randomSeed(esp_random());  // hardware RNG, so each boot differs
+  randomSeed(esp_random()); // hardware RNG, so each boot differs
   delay(2000);
   // Info level logs every single StreamCopy::copy() call (StreamCopy.h:185)
   // -- ~170 lines/sec at this buffer size/sample rate. Warning keeps real
@@ -334,12 +382,12 @@ void setup() {
 
   // setup output
   auto cfg = kit.defaultConfig(TX_MODE);
-  //cfg.sdmmc_active = false;
+  // cfg.sdmmc_active = false;
   cfg.sd_active = true;
   kit.begin(cfg);
   kit.setVolume(0.8);
   mixer.begin(MIXER_BUF_BYTES);
-  mixer.setWeight(1, 0.0f);  // overlay input silent until an egg plays
+  mixer.setWeight(1, 0.0f); // overlay input silent until an egg plays
 
   // The board driver never asserts the SD chip select on its own:
   // AudioDriver::begin() sets sd_active from the config and then calls
@@ -352,13 +400,13 @@ void setup() {
   PinsESP32S3AISmartSpeaker.getTCA9555().digitalWrite(EXIO4, LOW);
 
   ledRing.begin();
-  ledRing.setBrightness(60);  // cap current draw; 7 LEDs at full white can pull ~400mA
+  ledRing.setBrightness(60); // cap current draw; 7 LEDs at full white can pull ~400mA
   ledRing.clear();
   ledRing.show();
 
   // setup player: must be after
   player.begin();
-  player.setVolume(0.0f);  // silent until the first touch fades it in
+  player.setVolume(0.0f); // silent until the first touch fades it in
 
   // Must come after begin(): begin() copies autonext from the source, where
   // AudioSourceSDFAT::isAutoNext() returns true. With autonext off the player
@@ -380,7 +428,8 @@ void setup() {
     uint32_t acc = 0;
     uint16_t n = 0;
     unsigned long endAt = millis() + 1000;
-    while (millis() < endAt) {
+    while (millis() < endAt)
+    {
       acc += touchRead(TOUCH_PIN);
       n++;
       delay(2);
@@ -393,7 +442,8 @@ void setup() {
     uint32_t acc = 0;
     uint16_t n = 0;
     unsigned long endAt = millis() + 1000;
-    while (millis() < endAt) {
+    while (millis() < endAt)
+    {
       acc += touchRead(TOUCH_PIN);
       n++;
       delay(2);
@@ -408,10 +458,12 @@ void setup() {
 #endif
 }
 
-void loop() {
+void loop()
+{
 #if CALIBRATE_TOUCH
   static uint32_t lastPrint = 0;
-  if (millis() - lastPrint > 300) {
+  if (millis() - lastPrint > 300)
+  {
     lastPrint = millis();
     Serial.printf("[TOUCH CALIBRATION] live raw = %u\n", touchRead(TOUCH_PIN));
   }
@@ -420,15 +472,21 @@ void loop() {
   ButtonState touchState = touchBtn.getState();
   bool touching = (touchState == BUTTON_PRESSED || touchState == BUTTON_HELD);
 
-  if (touching) {
-    if (!player.isActive()) {
-      player.setActive(true);  // resume exactly where it paused
+  if (touching)
+  {
+    if (!player.isActive())
+    {
+      player.setActive(true); // resume exactly where it paused
       Serial.println("[TOUCH] play (fade in)");
     }
-    if (fadeState != FADE_IN) beginFade(FADE_IN);
+    if (fadeState != FADE_IN)
+      beginFade(FADE_IN);
     paused = false;
-  } else {
-    if (player.isActive() && fadeState != FADE_OUT) {
+  }
+  else
+  {
+    if (player.isActive() && fadeState != FADE_OUT)
+    {
       Serial.println("[TOUCH] pause (fade out)");
       beginFade(FADE_OUT);
     }
@@ -440,17 +498,20 @@ void loop() {
   // The fade-out has reached silence and the main sample is paused: the
   // overlay stops for good (only the main sample resumes on the next touch).
 #if !EGG_RESUMES_AFTER_PAUSE
-  if (eggState == EGG_PLAYING && !touching && !player.isActive()) abortEgg();
+  if (eggState == EGG_PLAYING && !touching && !player.isActive())
+    abortEgg();
 #endif
   rollEgg(touching);
 #endif
 
   // Only decode when input 0 can take a whole frame; otherwise the mixer
   // drops the write ("Available Buffer too small") and the audio glitches.
-  if (mixer.availableForWrite(0) >= MP3_FRAME_BYTES) {
+  if (mixer.availableForWrite(0) >= MP3_FRAME_BYTES)
+  {
     int before = mixer.available(0);
     player.copy(COPY_BYTES);
-    if (mixer.available(0) > before) lastMainDataMs = millis();
+    if (mixer.available(0) > before)
+      lastMainDataMs = millis();
   }
   serviceEgg();
   updateEggMix();
@@ -459,7 +520,8 @@ void loop() {
   // End of file: reopen it from the start. The player drops out of the active
   // state ~500ms after the last data (AudioSource::timeout_auto_next_value).
   // Guarded by `paused` so a user-initiated pause isn't mistaken for EOF.
-  if (!paused && !player.isActive()) {
+  if (!paused && !player.isActive())
+  {
     player.setPath(loopFile);
   }
 }
