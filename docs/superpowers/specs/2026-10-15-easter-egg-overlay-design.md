@@ -71,3 +71,5 @@ eggState == EGG_IDLE`.
 - Overlay no longer resumes: when a fade-out reaches silence and the pad is
   not touched, `abortEgg()` closes the overlay, clears its mixer buffer and
   zeroes its weight. A re-touch before the fade-out finishes leaves it playing.
+- `EGG_RESUMES_AFTER_PAUSE` (0/1) selects between the stop-for-good behaviour
+  above (0, default) and the original pause-and-resume-in-place behaviour (1).

@@ -171,6 +171,12 @@ void updateLed() {
 const char* EGG_FILE = "/sonif/voice.mp3";
 const float OVERLAY_GAIN = 1.0f;  // level relative to the main sample
 
+// What happens to a playing overlay when the pad is released:
+//   0 = it stops for good; only the main sample resumes on the next touch and
+//       the overlay returns only through the random roll (from its start).
+//   1 = it pauses with the main sample and resumes from the same position.
+#define EGG_RESUMES_AFTER_PAUSE 0
+
 enum EggState { EGG_IDLE,
                 EGG_PLAYING };
 EggState eggState = EGG_IDLE;
@@ -433,7 +439,9 @@ void loop() {
 
   // The fade-out has reached silence and the main sample is paused: the
   // overlay stops for good (only the main sample resumes on the next touch).
+#if !EGG_RESUMES_AFTER_PAUSE
   if (eggState == EGG_PLAYING && !touching && !player.isActive()) abortEgg();
+#endif
   rollEgg(touching);
 #endif
 
