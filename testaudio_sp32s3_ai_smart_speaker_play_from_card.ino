@@ -41,11 +41,17 @@ enum FadeState { FADE_IDLE,
 // ---- Mixer: main loop on input 0, easter-egg overlay on input 1 ----
 // One decoded MP3 frame is 1152 stereo int16 samples = 4608 bytes, so each
 // input buffer must hold at least that plus headroom.
-const int MIXER_BUF_BYTES = 8192;
+// A single copy() can decode several frames (Helix decodes every complete
+// frame in what it was fed), so leave generous headroom.
+const int MIXER_BUF_BYTES = 16384;
 const int MP3_FRAME_BYTES = 4608;
-// setWeight() is normalised, so two inputs at weight 1 halve the level.
-// Doubling the player volume cancels that for the main sample.
-const float MIX_MAKEUP = 2.0f;
+// Bytes fed to the decoder per copy; small enough that one copy yields at
+// most about one frame (valid for MP3 frames >= 256 bytes, i.e. >= 64 kbps).
+const size_t COPY_BYTES = 256;
+// setWeight() is normalised (weight / sum of weights). Input 1 sits at
+// weight 0 while no overlay plays, so the main sample keeps its original
+// level; it is ramped up when the overlay starts (see updateEggMix).
+const uint32_t EGG_MIX_FADE_MS = 300;
 
 OutputMixer<int16_t> mixer(kit, 2);
 
@@ -65,15 +71,20 @@ class MixerInput : public Print {
 MixerInput mixIn0(mixer, 0);
 MixerInput mixIn1(mixer, 1);
 
-AudioPlayer player(source, mixIn0, decoder);
+// The 4th argument keeps kit's sample rate/channels in sync with the decoded
+// file, as when the player wrote to kit directly.
+AudioPlayer player(source, mixIn0, decoder, &kit);
 
-// The mixer emits min(available) over all inputs, so an idle input 1 would
-// block input 0. Top input 1 up with silence to match input 0, then flush.
-void pumpMixer() {
-  int gap = mixer.available(0) - mixer.available(1);
-  gap -= gap % 4;  // keep stereo int16 frames aligned
-  if (gap > 0) mixer.writeSilence(1, gap);
-  mixer.flushMixer();
+// Silence in small chunks. (OutputMixer::writeSilence puts the whole run on
+// the stack, which overflows the 8 KB loop-task stack for multi-KB gaps.)
+void writeZeros(int idx, int bytes) {
+  static const uint8_t zeros[1024] = {0};
+  bytes -= bytes % 4;  // keep stereo int16 frames aligned
+  while (bytes > 0) {
+    int n = min(bytes, 1024);
+    if (mixer.write(idx, zeros, n) != (size_t)n) return;  // buffer full
+    bytes -= n;
+  }
 }
 const char* loopFile = "/sonif/provasample.mp3";
 
@@ -127,7 +138,7 @@ void updateFade() {
   if (done) t = 1.0f;
   float target = (fadeState == FADE_IN) ? PLAY_VOLUME : 0.0f;
   currentVolume = fadeFromVolume + (target - fadeFromVolume) * t;
-  player.setVolume(constrain(currentVolume * MIX_MAKEUP, 0.0f, 1.0f));
+  player.setVolume(currentVolume);
   if (done) {
     // Only stop feeding I2S once the fade-OUT has actually reached silence --
     // pausing before then is exactly the abrupt cut this was meant to fix.
@@ -167,7 +178,7 @@ EggState eggState = EGG_IDLE;
 File32 eggFile;
 VolumeStream eggVol(mixIn1);
 EncodedAudioStream eggDec(&eggVol, new MP3DecoderHelix());
-StreamCopy eggCopy(eggDec, eggFile, 1024);
+StreamCopy eggCopy(eggDec, eggFile, COPY_BYTES);
 
 // Set false at boot (checkEggFile) or on the first failed open. While false
 // the overlay is completely inert: no dice rolls, no SD access, no log spam,
@@ -186,11 +197,29 @@ void checkEggFile() {
   Serial.printf("[EGG] %s found, easter egg enabled\n", EGG_FILE);
 }
 
-// Same level as the main sample: currentVolume tracks the shared fade, and
-// MIX_MAKEUP cancels the mixer's 0.5 scaling just like for the main player.
+// Same fade as the main sample: currentVolume tracks the shared fade.
 void updateEggVolume() {
-  eggVol.setVolume(constrain(currentVolume * OVERLAY_GAIN * MIX_MAKEUP, 0.0f, 1.0f));
+  eggVol.setVolume(constrain(currentVolume * OVERLAY_GAIN, 0.0f, 1.0f));
 }
+
+// Mixer weight of input 1: 0 while idle, ramped to 1 while the overlay plays
+// (then both inputs are mixed at equal level), and back down afterwards.
+float eggMixLevel = 0.0f;
+void updateEggMix() {
+  static uint32_t lastMs = 0;
+  uint32_t now = millis();
+  float step = (now - lastMs) / (float)EGG_MIX_FADE_MS;
+  lastMs = now;
+  float target = (eggState == EGG_PLAYING) ? 1.0f : 0.0f;
+  if (eggMixLevel == target) return;
+  if (eggMixLevel < target) eggMixLevel = min(target, eggMixLevel + step);
+  else eggMixLevel = max(target, eggMixLevel - step);
+  mixer.setWeight(1, eggMixLevel);
+}
+
+// Last time the main decoder actually delivered PCM; used to notice the
+// ~500 ms gap at end-of-file while the player is still "active".
+uint32_t lastMainDataMs = 0;
 
 bool startEgg() {
   if (!eggEnabled) return false;
@@ -219,21 +248,37 @@ void stopEgg() {
 }
 
 // Called every loop pass. Decodes overlay data only while the main sample is
-// actually running (so both pause together), and only while input 1 is not
-// ahead of input 0 and has room for a full frame.
+// actually running (so both pause together). Keeps input 1 at least as full
+// as input 0 so the mixer never has to splice silence into the overlay, and
+// keeps going while the main sample is stalled (end-of-file gap).
 void serviceEgg() {
   if (eggState != EGG_PLAYING) return;
   if (!player.isActive()) return;  // paused: freeze the overlay in place
   updateEggVolume();
-  if (eggFile.available() == 0) {
-    // all file data consumed; let the decoder flush its last frame, then end
-    if (mixer.available(1) <= mixer.available(0)) stopEgg();
-    return;
-  }
-  if (mixer.availableForWrite(1) >= MP3_FRAME_BYTES &&
-      mixer.available(1) <= mixer.available(0)) {
+  bool mainStalled = millis() - lastMainDataMs > 80;
+  for (int n = 0; n < 4; n++) {
+    if (eggFile.available() == 0) {  // all file data consumed
+      stopEgg();
+      return;
+    }
+    if (mixer.availableForWrite(1) < MP3_FRAME_BYTES) return;
+    if (!mainStalled && mixer.available(1) >= mixer.available(0)) return;
     eggCopy.copy();
   }
+}
+
+// The mixer emits min(available) over all inputs, so an idle input 1 would
+// block input 0: while no overlay plays, top input 1 up with silence. While
+// one plays and the main sample is stalled, pad input 0 instead so the
+// overlay keeps flowing. Then flush.
+void pumpMixer() {
+  int a0 = mixer.available(0), a1 = mixer.available(1);
+  if (eggState == EGG_IDLE) {
+    if (a0 > a1) writeZeros(1, a0 - a1);
+  } else if (a1 > a0 && player.isActive() && millis() - lastMainDataMs > 80) {
+    writeZeros(0, a1 - a0);
+  }
+  mixer.flushMixer();
 }
 
 // 1 in EGG_ODDS_PER_SEC, rolled once per second of actual playing
@@ -277,6 +322,7 @@ void setup() {
   kit.begin(cfg);
   kit.setVolume(0.8);
   mixer.begin(MIXER_BUF_BYTES);
+  mixer.setWeight(1, 0.0f);  // overlay input silent until an egg plays
 
   // The board driver never asserts the SD chip select on its own:
   // AudioDriver::begin() sets sd_active from the config and then calls
@@ -379,8 +425,13 @@ void loop() {
 
   // Only decode when input 0 can take a whole frame; otherwise the mixer
   // drops the write ("Available Buffer too small") and the audio glitches.
-  if (mixer.availableForWrite(0) >= MP3_FRAME_BYTES) player.copy();
+  if (mixer.availableForWrite(0) >= MP3_FRAME_BYTES) {
+    int before = mixer.available(0);
+    player.copy(COPY_BYTES);
+    if (mixer.available(0) > before) lastMainDataMs = millis();
+  }
   serviceEgg();
+  updateEggMix();
   pumpMixer();
 
   // End of file: reopen it from the start. The player drops out of the active

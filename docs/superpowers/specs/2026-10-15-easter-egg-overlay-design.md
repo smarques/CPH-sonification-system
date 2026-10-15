@@ -55,3 +55,15 @@ eggState == EGG_IDLE`.
    after it ends.
 4. Restore `EGG_ODDS_PER_SEC = 600`.
 5. Watch the serial log for decoder errors or underruns.
+
+## Changes after review (supersede the plan where they differ)
+- No `MIX_MAKEUP`. Mixer input 1 has weight 0 while idle (main sample keeps
+  its original loudness) and ramps to 1 over 300 ms while the overlay plays,
+  so both are mixed at equal level (the main sample ducks by ~6 dB meanwhile).
+- Decoders are fed 256 bytes per copy and each mixer input buffer is 16 KB, so
+  a copy cannot overflow a buffer; silence is written in 1 KB chunks (the
+  library's `writeSilence` would overflow the loop-task stack).
+- The player is constructed with `&kit` as notify target so kit follows the
+  decoded file's sample rate as before.
+- While the overlay plays, input 0 is padded with silence if the main sample
+  stalls (end-of-file gap), so the overlay does not freeze at each loop.
