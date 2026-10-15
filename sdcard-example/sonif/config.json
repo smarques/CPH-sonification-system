@@ -1,0 +1,13 @@
+{
+  "mainFile": "/sonif/provasample.mp3",
+  "eggFile": "/sonif/voice.mp3",
+  "eggOddsPerSec": 600,
+  "overlayGain": 1.5,
+  "eggResumesAfterPause": false,
+  "playVolume": 0.3,
+  "fadeMs": 150,
+  "touchPress": 87000,
+  "touchRelease": 73000,
+  "ledBrightness": 60,
+  "codecVolume": 0.8
+}
