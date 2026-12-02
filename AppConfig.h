@@ -21,6 +21,7 @@ struct Config {
   char eggFile[96];
   uint32_t eggOddsPerSec;
   float overlayGain;
+  float duckDb;
   bool eggResumesAfterPause;
   float playVolume;
   uint32_t fadeMs;
@@ -36,6 +37,7 @@ inline Config defaultConfig() {
   strcpy(c.eggFile, "/sonif/voice.mp3");
   c.eggOddsPerSec = 600;
   c.overlayGain = 1.5f;
+  c.duckDb = 12.0f;
   c.eggResumesAfterPause = false;
   c.playVolume = 0.3f;
   c.fadeMs = 150;
@@ -108,6 +110,7 @@ inline ConfigResult applyConfigJson(Config &c, const char *json, size_t len,
   if (present("eggFile") && !str(doc["eggFile"], c.eggFile, sizeof(c.eggFile))) bad("eggFile");
   if (present("eggOddsPerSec") && !uintIn(doc["eggOddsPerSec"], 1, INT32_MAX, c.eggOddsPerSec)) bad("eggOddsPerSec");
   if (present("overlayGain") && !floatIn(doc["overlayGain"], 0.0f, false, 3.0f, c.overlayGain)) bad("overlayGain");
+  if (present("duckDb") && !floatIn(doc["duckDb"], 6.0f, true, 40.0f, c.duckDb)) bad("duckDb");
   if (present("eggResumesAfterPause")) {
     if (doc["eggResumesAfterPause"].is<bool>()) c.eggResumesAfterPause = doc["eggResumesAfterPause"].as<bool>();
     else bad("eggResumesAfterPause");

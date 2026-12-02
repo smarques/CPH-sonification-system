@@ -17,8 +17,8 @@ layered on top of the loop.
   `eggOddsPerSec` of 600 the voice starts about once per 10 minutes of playing
   on average (it is random, so it can also come twice in a row or not for a
   long time). It never overlaps itself.
-- While the voice plays, the two samples are mixed at equal level, so the main
-  sample ducks by about 6 dB.
+- While the voice plays, the main sample ducks by `duckDb` (default 12 dB) and
+  comes back after the voice ends, with a 300 ms ramp each way.
 - **Releasing the pad while the voice plays**: by default the voice stops for
   good; only the main sample resumes on the next touch, and the voice returns
   only through the random roll, from its start. Set `eggResumesAfterPause` to
@@ -56,6 +56,7 @@ is in `sdcard-example/sonif/config.json`.
 | `eggFile` | `/sonif/voice.mp3` | Easter-egg sample | file path, 1 to 95 characters |
 | `eggOddsPerSec` | `600` | The voice starts with chance 1 in this number, rolled once per second of playing. Lower = more often (`3` is good for testing) | integer, 1 to 2147483647 |
 | `overlayGain` | `1.5` | Voice level relative to the main sample. The scale is steep: `1.0` reference, `1.5` about +3.5 dB, `1.8` about +9 dB, `2.0` about +13 dB | > 0 and <= 3 |
+| `duckDb` | `12` | How many dB the main sample is turned down while the voice plays. Higher = deeper duck. The voice level (`overlayGain`) is not affected | 6 to 40 |
 | `eggResumesAfterPause` | `false` | `false`: voice stops when the pad is released. `true`: voice pauses and resumes in place | true / false |
 | `playVolume` | `0.3` | Steady playing volume of the main sample (also scales the LED glow) | > 0 and <= 1 |
 | `fadeMs` | `150` | Fade in/out time in milliseconds | integer >= 1 |

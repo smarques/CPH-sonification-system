@@ -26,7 +26,7 @@ static bool rejectedKey(const char *k) {
 static void expectDefaults(const Config &c) {
   Config d = defaultConfig();
   assert(!strcmp(c.mainFile, d.mainFile) && !strcmp(c.eggFile, d.eggFile));
-  assert(c.eggOddsPerSec == d.eggOddsPerSec && near(c.overlayGain, d.overlayGain));
+  assert(c.eggOddsPerSec == d.eggOddsPerSec && near(c.overlayGain, d.overlayGain) && near(c.duckDb, d.duckDb));
   assert(c.eggResumesAfterPause == d.eggResumesAfterPause);
   assert(near(c.playVolume, d.playVolume) && c.fadeMs == d.fadeMs);
   assert(c.touchPress == d.touchPress && c.touchRelease == d.touchRelease);
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     Config c = defaultConfig();
     assert(!strcmp(c.mainFile, "/sonif/provasample.mp3"));
     assert(!strcmp(c.eggFile, "/sonif/voice.mp3"));
-    assert(c.eggOddsPerSec == 600 && near(c.overlayGain, 1.5f) && !c.eggResumesAfterPause);
+    assert(c.eggOddsPerSec == 600 && near(c.overlayGain, 1.5f) && near(c.duckDb, 12.0f) && !c.eggResumesAfterPause);
     assert(near(c.playVolume, 0.3f) && c.fadeMs == 150);
     assert(c.touchPress == 87000 && c.touchRelease == 73000);
     assert(c.ledBrightness == 60 && near(c.codecVolume, 0.8f));
@@ -51,11 +51,11 @@ int main(int argc, char **argv) {
   { // full valid file
     Config c = defaultConfig();
     assert(run(c, R"({"mainFile":"/a/b.mp3","eggFile":"/a/c.mp3","eggOddsPerSec":3,
-      "overlayGain":2.0,"eggResumesAfterPause":true,"playVolume":0.5,"fadeMs":400,
+      "overlayGain":2.0,"duckDb":20,"eggResumesAfterPause":true,"playVolume":0.5,"fadeMs":400,
       "touchPress":90000,"touchRelease":60000,"ledBrightness":20,"codecVolume":1})") == CFG_OK);
     assert(rejected.empty());
     assert(!strcmp(c.mainFile, "/a/b.mp3") && !strcmp(c.eggFile, "/a/c.mp3"));
-    assert(c.eggOddsPerSec == 3 && near(c.overlayGain, 2.0f) && c.eggResumesAfterPause);
+    assert(c.eggOddsPerSec == 3 && near(c.overlayGain, 2.0f) && near(c.duckDb, 20.0f) && c.eggResumesAfterPause);
     assert(near(c.playVolume, 0.5f) && c.fadeMs == 400);
     assert(c.touchPress == 90000 && c.touchRelease == 60000);
     assert(c.ledBrightness == 20 && near(c.codecVolume, 1.0f));
@@ -89,6 +89,15 @@ int main(int argc, char **argv) {
       "eggOddsPerSec":1,"fadeMs":1})") == CFG_OK);
     assert(rejected.empty() && near(c.playVolume, 1.0f) && near(c.codecVolume, 0.0f));
     assert(near(c.overlayGain, 3.0f) && c.ledBrightness == 255 && c.eggOddsPerSec == 1 && c.fadeMs == 1);
+  }
+  { // duckDb: 6..40 inclusive; outside or wrong type is rejected
+    Config c = defaultConfig();
+    assert(run(c, R"({"duckDb":6})") == CFG_OK && rejected.empty() && near(c.duckDb, 6.0f));
+    assert(run(c, R"({"duckDb":40})") == CFG_OK && rejected.empty() && near(c.duckDb, 40.0f));
+    c = defaultConfig();
+    assert(run(c, R"({"duckDb":5.9})") == CFG_OK && rejectedKey("duckDb") && near(c.duckDb, 12.0f));
+    assert(run(c, R"({"duckDb":41})") == CFG_OK && rejectedKey("duckDb") && near(c.duckDb, 12.0f));
+    assert(run(c, R"({"duckDb":"deep"})") == CFG_OK && rejectedKey("duckDb") && near(c.duckDb, 12.0f));
   }
   { // paths: empty and too long are rejected; 95 characters is accepted
     Config c = defaultConfig();

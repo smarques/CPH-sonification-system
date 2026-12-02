@@ -3,6 +3,7 @@
   "eggFile": "/sonif/voice.mp3",
   "eggOddsPerSec": 600,
   "overlayGain": 1.5,
+  "duckDb": 12,
   "eggResumesAfterPause": false,
   "playVolume": 0.3,
   "fadeMs": 150,

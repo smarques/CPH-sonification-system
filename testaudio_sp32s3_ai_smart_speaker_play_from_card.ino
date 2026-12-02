@@ -219,14 +219,21 @@ void checkEggFile()
   Serial.printf("[EGG] %s found, easter egg enabled\n", appCfg.eggFile);
 }
 
+// Linear gain the main sample is ducked to while the voice plays.
+float duckGain() { return powf(10.0f, -appCfg.duckDb / 20.0f); }
+
 // Same fade as the main sample: currentVolume tracks the shared fade.
 void updateEggVolume()
 {
-  eggVol.setVolume(constrain(currentVolume * appCfg.overlayGain, 0.0f, 1.0f));
+  // The mixer normalises, so a deeper duck also raises the voice's share
+  // (1 - duckGain instead of 0.5). Compensate so overlayGain keeps meaning
+  // "voice level" whatever duckDb is.
+  float shareComp = 0.5f / (1.0f - duckGain());
+  eggVol.setVolume(constrain(currentVolume * appCfg.overlayGain * shareComp, 0.0f, 1.0f));
 }
 
 // Mixer weight of input 1: 0 while idle, ramped to 1 while the overlay plays
-// (then both inputs are mixed at equal level), and back down afterwards.
+// (the main sample is then ducked by duckDb), and back down afterwards.
 float eggMixLevel = 0.0f;
 void updateEggMix()
 {
@@ -241,7 +248,9 @@ void updateEggMix()
     eggMixLevel = min(target, eggMixLevel + step);
   else
     eggMixLevel = max(target, eggMixLevel - step);
-  mixer.setWeight(1, eggMixLevel);
+  // Main stays at weight 1, so its level is 1 / (1 + w1); w1 = (1-g)/g gives g.
+  float g = duckGain();
+  mixer.setWeight(1, eggMixLevel * (1.0f - g) / g);
 }
 
 // Last time the main decoder actually delivered PCM; used to notice the
@@ -384,8 +393,8 @@ void loadConfig()
     Serial.println("[CFG] could not parse JSON, using defaults");
   else
     Serial.println("[CFG] " CONFIG_PATH " loaded");
-  Serial.printf("[CFG] main=%s egg=%s odds=1/%lu gain=%.2f resume=%d vol=%.2f fade=%lums touch=%lu/%lu led=%u codec=%.2f\n",
-                appCfg.mainFile, appCfg.eggFile, (unsigned long)appCfg.eggOddsPerSec, appCfg.overlayGain,
+  Serial.printf("[CFG] main=%s egg=%s odds=1/%lu gain=%.2f duck=%.1fdB resume=%d vol=%.2f fade=%lums touch=%lu/%lu led=%u codec=%.2f\n",
+                appCfg.mainFile, appCfg.eggFile, (unsigned long)appCfg.eggOddsPerSec, appCfg.overlayGain, appCfg.duckDb,
                 appCfg.eggResumesAfterPause, appCfg.playVolume, (unsigned long)appCfg.fadeMs,
                 (unsigned long)appCfg.touchPress, (unsigned long)appCfg.touchRelease,
                 appCfg.ledBrightness, appCfg.codecVolume);
